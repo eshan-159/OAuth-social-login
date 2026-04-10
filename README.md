@@ -1,3 +1,127 @@
+<<<<<<< HEAD
+# Auth2 (Google + GitHub OAuth)
+
+Minimal, production-grade OAuth login system:
+- **Client**: Next.js (`/client`)
+- **Server**: Node.js + Express (`/server`)
+- **DB**: PostgreSQL (`/db`)
+
+## Folder structure
+
+- `/client` Next.js app
+- `/server` Express API + OAuth
+- `/db` SQL schema + migrations
+
+## Prereqs
+
+- Node.js 18+
+- PostgreSQL 13+
+
+## 1) Create OAuth apps
+
+### Google
+
+- Create OAuth Client in Google Cloud Console.
+- Authorized redirect URI:
+  - `http://localhost:4000/auth/google/callback`
+
+### GitHub
+
+- Create OAuth App in GitHub settings.
+- Authorization callback URL:
+  - `http://localhost:4000/auth/github/callback`
+
+## 2) Database setup
+
+Create DB (example):
+
+```bash
+createdb auth2
+```
+
+Run migration:
+
+```bash
+psql "$DATABASE_URL" -f db/migrations/001_init.sql
+```
+
+## 3) Environment variables
+
+Copy env examples and fill secrets:
+
+```bash
+cp .env.example .env
+cp server/.env.example server/.env
+cp client/.env.example client/.env.local
+```
+
+Edit:
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+- `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`
+- `DATABASE_URL`
+- `JWT_SECRET` (32+ chars)
+
+Local HTTP note:
+- `COOKIE_SECURE=true` requires HTTPS to set cookies. For local HTTP only, set `COOKIE_SECURE=false` (dev-only).
+
+## 4) Install dependencies
+
+From repo root:
+
+```bash
+npm install
+```
+
+This installs workspace deps for both `/server` and `/client`.
+
+## 5) Run locally
+
+In one terminal:
+
+```bash
+npm run dev
+```
+
+- Client: `http://localhost:3000/login`
+- Server: `http://localhost:4000`
+
+## 6) Test the login flow
+
+1. Open `http://localhost:3000/login`
+2. Click **Continue with Google**
+3. Complete OAuth consent
+4. You should land on `/dashboard`
+5. Refresh `/dashboard` (should remain signed in)
+6. Click **Logout**
+7. Confirm you are redirected to `/login`
+
+Repeat with GitHub.
+
+## Notes (security)
+
+- Session is a JWT stored in an **HttpOnly** cookie with `SameSite=Strict`.
+- OAuth uses **state** (CSRF) + **PKCE**.
+- GitHub email is resolved via `/user/emails` and must be **primary + verified**.
+- Rate limiting + Helmet + strict CORS are enabled.
+
+## Screenshots
+
+*(Add your frontend screenshots here by replacing the placeholder links)*
+- **Login Page**:
+  ![Login Page](https://via.placeholder.com/800x400?text=Login+Page)
+- **Dashboard**:
+  ![Dashboard](https://via.placeholder.com/800x400?text=Dashboard+View)
+
+## System Performance & Benchmarks
+
+The custom Node.js/PostgreSQL architecture yields the following estimated performance bounds for authentication workflows:
+
+- **JWT Validation (Stateless):** ~3,000 - 5,000 Req/sec. Latency < 5ms.
+- **Database Read (User Fetch via UUID):** ~1,000 - 2,500 Req/sec. Latency ~10-15ms.
+- **Database Write (New User Creation):** ~300 - 800 Req/sec. Latency ~25-40ms.
+- **OAuth Callback Flow:** Dictated by GitHub/Google network latency, usually ~150-300ms total.
+
+=======
 # OAuth Social Login Aggregator
 
 A production-ready platform that provides unified OAuth social login across multiple providers through a single API — similar to Auth0 or Clerk.
@@ -397,3 +521,4 @@ See [API.md](API.md) for complete API documentation.
 ## License
 
 MIT
+>>>>>>> 6c3e1ec99cbab49f10d6c43302f53a9827c48357
