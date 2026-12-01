@@ -1,9 +1,25 @@
 'use client';
 
 import { useAuth } from '@/hooks/useAuth';
-import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect } from 'react';
 import OAuthButtons from '@/components/OAuthButtons';
+
+const ERRORS: Record<string, string> = {
+  invalid_state: 'The sign-in request expired or was tampered with. Please try again.',
+  email_not_verified: 'Your provider account has no verified email address.',
+  access_denied: 'Sign-in was cancelled.',
+};
+
+function LoginError() {
+  const error = useSearchParams().get('error');
+  if (!error) return null;
+  return (
+    <div role="alert" className="mb-4 rounded-lg border border-red-900 bg-red-950/50 px-4 py-3 text-sm text-red-300">
+      {ERRORS[error] ?? 'Sign-in failed. Please try again.'}
+    </div>
+  );
+}
 
 export default function LoginPage() {
   const { user, loading } = useAuth();
@@ -39,13 +55,13 @@ export default function LoginPage() {
 
         {/* Card */}
         <div className="rounded-2xl border border-gray-800 bg-gray-900/50 p-8 shadow-xl backdrop-blur-sm">
+          <Suspense fallback={null}>
+            <LoginError />
+          </Suspense>
           <OAuthButtons />
         </div>
 
         {/* Footer */}
-        <p className="mt-6 text-center text-xs text-gray-500">
-          By signing in, you agree to our Terms of Service and Privacy Policy.
-        </p>
       </div>
     </div>
   );

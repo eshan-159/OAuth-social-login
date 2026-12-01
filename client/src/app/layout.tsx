@@ -3,8 +3,8 @@ import './globals.css';
 import { AuthProvider } from '@/hooks/useAuth';
 
 export const metadata: Metadata = {
-  title: 'OAuth Aggregator',
-  description: 'Social login aggregator platform',
+  title: 'OAuth Social Login',
+  description: 'Sign in with Google or GitHub',
 };
 
 export default function RootLayout({

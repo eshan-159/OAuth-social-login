@@ -9,9 +9,6 @@ import { getProfile, ConnectedProvider } from '@/lib/api';
 const PROVIDER_LABELS: Record<string, { name: string; color: string }> = {
   google: { name: 'Google', color: 'bg-red-500/20 text-red-400' },
   github: { name: 'GitHub', color: 'bg-gray-500/20 text-gray-300' },
-  facebook: { name: 'Facebook', color: 'bg-blue-500/20 text-blue-400' },
-  apple: { name: 'Apple', color: 'bg-gray-500/20 text-gray-300' },
-  microsoft: { name: 'Microsoft', color: 'bg-cyan-500/20 text-cyan-400' },
 };
 
 export default function ProfilePage() {
@@ -52,8 +49,8 @@ export default function ProfilePage() {
         {/* User Details */}
         <div className="mb-8 rounded-2xl border border-gray-800 bg-gray-900/50 p-8">
           <div className="flex items-center gap-6">
-            {user.avatar ? (
-              <img src={user.avatar} alt="" className="h-20 w-20 rounded-full ring-2 ring-gray-700" />
+            {user.avatar_url ? (
+              <img src={user.avatar_url} alt="" className="h-20 w-20 rounded-full ring-2 ring-gray-700" />
             ) : (
               <div className="flex h-20 w-20 items-center justify-center rounded-full bg-indigo-600 text-2xl font-bold text-white">
                 {(user.name || user.email)[0].toUpperCase()}
@@ -91,7 +88,7 @@ export default function ProfilePage() {
                       </span>
                     </div>
                     <span className="text-xs text-gray-500">
-                      Connected {new Date(p.connectedAt).toLocaleDateString()}
+                      {p.email} · Connected {new Date(p.connectedAt).toLocaleDateString()}
                     </span>
                   </div>
                 );

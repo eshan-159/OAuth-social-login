@@ -38,8 +38,8 @@ export default function DashboardPage() {
           {/* User Info Card */}
           <div className="rounded-2xl border border-gray-800 bg-gray-900/50 p-6">
             <div className="mb-4 flex items-center gap-4">
-              {user.avatar ? (
-                <img src={user.avatar} alt="" className="h-12 w-12 rounded-full ring-2 ring-gray-700" />
+              {user.avatar_url ? (
+                <img src={user.avatar_url} alt="" className="h-12 w-12 rounded-full ring-2 ring-gray-700" />
               ) : (
                 <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-600 text-lg font-bold text-white">
                   {(user.name || user.email)[0].toUpperCase()}
