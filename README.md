@@ -1,524 +1,155 @@
-<<<<<<< HEAD
-# Auth2 (Google + GitHub OAuth)
+# OAuth Social Login
 
-Minimal, production-grade OAuth login system:
-- **Client**: Next.js (`/client`)
-- **Server**: Node.js + Express (`/server`)
-- **DB**: PostgreSQL (`/db`)
+[![ci](https://github.com/eshan-159/OAuth-social-login/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eshan-159/OAuth-social-login/actions/workflows/ci.yml)
 
-## Folder structure
+Sign-in with **Google** and **GitHub**. The backend is TypeScript/Express with PostgreSQL and the
+frontend is Next.js (app router). The server runs the OAuth 2.0 authorization-code flow with PKCE.
+It creates a local user, or links the provider to an existing user when the provider confirms the
+email is verified. It then issues a short-lived JWT access token and a rotating refresh token, both
+in httpOnly cookies.
 
-- `/client` Next.js app
-- `/server` Express API + OAuth
-- `/db` SQL schema + migrations
+## Features
 
-## Prereqs
+- Google (OpenID Connect userinfo) and GitHub (only the primary, verified email is used)
+- Authorization code + PKCE (S256). The `state` and `code_verifier` are kept in 10-minute httpOnly cookies, and `state` is checked with a constant-time compare.
+- Account linking by verified email: one user can have several providers
+- 15-minute HS256 access token (issuer and audience are checked), sent in a cookie or as a `Bearer` header
+- Opaque refresh tokens. Only their SHA-256 hash is stored. They rotate on every use, and if an old token is used again, its whole family is revoked.
+- CSRF protection on state-changing routes (double-submit token plus an Origin allow-list)
+- Logout revokes the refresh-token family
+- helmet, strict CORS from config, and rate limits (a global limit plus a stricter `/auth` limit)
+- The env is validated with zod at startup; the process exits if any required secret is missing or too short
+- Structured logs (pino) that redact cookies, auth headers and tokens
+- Next.js pages: login, auth callback, dashboard, profile (shows connected providers)
 
-- Node.js 18+
-- PostgreSQL 13+
+## Security design
 
-## 1) Create OAuth apps
+| Concern | How it is handled | Code |
+|---|---|---|
+| Code interception | PKCE S256. The verifier is 32 random bytes in base64url, and the challenge is `BASE64URL(SHA256(verifier))`, checked against the RFC 7636 test vector. | `server/src/services/pkce.ts` |
+| Login CSRF / injected codes | Random `state` is kept in an httpOnly, `SameSite=Lax`, `Path=/auth` cookie for 10 minutes and compared with `crypto.timingSafeEqual`. The state and verifier cookies are cleared on callback. | `controllers/auth.controller.ts` |
+| Account takeover through linking | A provider login is linked to an existing user only when the provider says the email is verified (Google `email_verified`, GitHub primary+verified). It runs in a transaction on a case-insensitive unique email index. | `services/users.service.ts` |
+| Cookie theft / XSS | `access_token` is httpOnly and `SameSite=Lax`. `refresh_token` is httpOnly, `SameSite=Strict` and scoped to `Path=/auth`. Both get `Secure` when `COOKIE_SECURE=true`. | `services/cookies.ts` |
+| Refresh token theft | The DB stores only SHA-256 hashes. Each use rotates the token (`revoked=true`, `replaced_by=<new id>`) inside `SELECT … FOR UPDATE`. If a revoked token is presented again, every token in its `family_id` is revoked. | `services/tokens.service.ts` |
+| CSRF on POST routes | `GET /auth/csrf` returns a token in the body and in a cookie. `POST /auth/refresh` and `POST /auth/logout` require a matching `X-CSRF-Token` header, and any `Origin` header must be in `CORS_ORIGINS`. | `middleware/csrf.ts` |
+| Brute force / abuse | `express-rate-limit`: `RATE_LIMIT_MAX` requests per window overall, and `RATE_LIMIT_AUTH_MAX` on `/auth/*` | `app.ts` |
+| Secrets in logs | pino redacts `cookie`, `authorization`, `set-cookie`, `x-csrf-token`, and any `*token*`, `code_verifier` or `client_secret` fields | `logger.ts` |
+| Misconfiguration | zod schema. The server will not start without the OAuth secrets or with a `JWT_ACCESS_SECRET` under 32 characters, and in production it refuses the placeholder secret. | `config.ts` |
 
-### Google
+Known limitation: logout revokes the refresh tokens, but an access token that was already issued
+stays valid until it expires (15 minutes by default).
 
-- Create OAuth Client in Google Cloud Console.
-- Authorized redirect URI:
-  - `http://localhost:4000/auth/google/callback`
+## Project layout
 
-### GitHub
-
-- Create OAuth App in GitHub settings.
-- Authorization callback URL:
-  - `http://localhost:4000/auth/github/callback`
-
-## 2) Database setup
-
-Create DB (example):
-
-```bash
-createdb auth2
+```
+server/src/
+  config.ts            env schema (zod)
+  db/                  pg pool, transaction helper, migration runner
+  services/            pkce, providers/{google,github}, users, tokens, cookies
+  controllers/         auth, user
+  routes/              route table
+  middleware/          requireAuth, csrf, error
+  app.ts               createApp({ env, pool, logger, providers })
+  index.ts             loads env, listens
+server/tests/          vitest + supertest + msw
+db/migrations/         SQL migrations (the only schema source)
+client/src/            Next.js app router (login, auth/callback, dashboard, profile)
 ```
 
-Run migration:
+## Setup
+
+### 1. Create the OAuth apps
+
+**Google:** in Google Cloud Console, go to *APIs & Services → Credentials → Create credentials →
+OAuth client ID* and choose *Web application*.
+- Authorized redirect URI: `http://localhost:4000/auth/google/callback`
+- Scopes used: `openid email profile`
+
+**GitHub:** go to *Settings → Developer settings → OAuth Apps → New OAuth App*.
+- Homepage URL: `http://localhost:3000`
+- Authorization callback URL: `http://localhost:4000/auth/github/callback`
+- Scopes requested: `read:user user:email`
+
+### 2. Environment
 
 ```bash
-psql "$DATABASE_URL" -f db/migrations/001_init.sql
+cp .env.example .env
+# set GOOGLE_*/GITHUB_* and a real JWT_ACCESS_SECRET (openssl rand -base64 48)
 ```
 
-## 3) Environment variables
+| Variable | Purpose |
+|---|---|
+| `SERVER_URL`, `CLIENT_URL` | Public URLs (callbacks are `${SERVER_URL}/auth/<provider>/callback`) |
+| `CORS_ORIGINS` | Comma-separated allowed browser origins (default `CLIENT_URL`) |
+| `DATABASE_URL` | Postgres connection string |
+| `JWT_ACCESS_SECRET` | HS256 secret, ≥ 32 chars |
+| `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_SECONDS` | Token lifetimes (900 s / 7 days) |
+| `GOOGLE_CLIENT_ID/SECRET`, `GITHUB_CLIENT_ID/SECRET` | OAuth app credentials |
+| `COOKIE_SECURE` | `true` behind HTTPS |
+| `TRUST_PROXY` | `true` behind a reverse proxy (correct client IPs for rate limiting) |
+| `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `RATE_LIMIT_AUTH_MAX` | Rate limits |
 
-Copy env examples and fill secrets:
+## Run with Docker
 
 ```bash
 cp .env.example .env
-cp server/.env.example server/.env
-cp client/.env.example client/.env.local
+docker compose up --build
 ```
 
-Edit:
-- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-- `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`
-- `DATABASE_URL`
-- `JWT_SECRET` (32+ chars)
+This starts Postgres, runs the migrations (a one-shot `migrate` service), then starts the server on
+http://localhost:4000 and the client on http://localhost:3000. With the placeholder credentials the
+stack boots and `/health` works. To actually log in, you need real Google/GitHub credentials in `.env`.
 
-Local HTTP note:
-- `COOKIE_SECURE=true` requires HTTPS to set cookies. For local HTTP only, set `COOKIE_SECURE=false` (dev-only).
-
-## 4) Install dependencies
-
-From repo root:
+## Run locally (without Docker)
 
 ```bash
-npm install
+# Postgres must be running and DATABASE_URL set in .env
+cd server && npm ci && npm run migrate && npm run dev
+cd client && npm ci && npm run dev
 ```
 
-This installs workspace deps for both `/server` and `/client`.
+## Tests
 
-## 5) Run locally
-
-In one terminal:
+The tests run against a real Postgres database. Provider HTTP calls are mocked with msw, so no network is used.
 
 ```bash
-npm run dev
-```
-
-- Client: `http://localhost:3000/login`
-- Server: `http://localhost:4000`
-
-## 6) Test the login flow
-
-1. Open `http://localhost:3000/login`
-2. Click **Continue with Google**
-3. Complete OAuth consent
-4. You should land on `/dashboard`
-5. Refresh `/dashboard` (should remain signed in)
-6. Click **Logout**
-7. Confirm you are redirected to `/login`
-
-Repeat with GitHub.
-
-## Notes (security)
-
-- Session is a JWT stored in an **HttpOnly** cookie with `SameSite=Strict`.
-- OAuth uses **state** (CSRF) + **PKCE**.
-- GitHub email is resolved via `/user/emails` and must be **primary + verified**.
-- Rate limiting + Helmet + strict CORS are enabled.
-
-## Screenshots
-
-*(Add your frontend screenshots here by replacing the placeholder links)*
-- **Login Page**:
-  ![Login Page](https://via.placeholder.com/800x400?text=Login+Page)
-- **Dashboard**:
-  ![Dashboard](https://via.placeholder.com/800x400?text=Dashboard+View)
-
-## System Performance & Benchmarks
-
-The custom Node.js/PostgreSQL architecture yields the following estimated performance bounds for authentication workflows:
-
-- **JWT Validation (Stateless):** ~3,000 - 5,000 Req/sec. Latency < 5ms.
-- **Database Read (User Fetch via UUID):** ~1,000 - 2,500 Req/sec. Latency ~10-15ms.
-- **Database Write (New User Creation):** ~300 - 800 Req/sec. Latency ~25-40ms.
-- **OAuth Callback Flow:** Dictated by GitHub/Google network latency, usually ~150-300ms total.
-
-=======
-# OAuth Social Login Aggregator
-
-A production-ready platform that provides unified OAuth social login across multiple providers through a single API — similar to Auth0 or Clerk.
-
-> **Cross-platform:** Works on macOS, Linux, and Windows. All code uses platform-agnostic Node.js APIs.
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        CLIENT (Next.js)                         │
-│  ┌──────────┐  ┌────────────┐  ┌───────────┐                   │
-│  │  /login   │  │ /dashboard │  │  /profile  │                  │
-│  └─────┬─────┘  └─────┬──────┘  └─────┬─────┘                  │
-│        └───────────────┼───────────────┘                        │
-│                        │ HTTP (cookies)                         │
-└────────────────────────┼────────────────────────────────────────┘
-                         │
-┌────────────────────────┼────────────────────────────────────────┐
-│                   SERVER (Express + TS)                          │
-│                        │                                        │
-│  ┌─────────────────────▼──────────────────────┐                 │
-│  │              API Routes                     │                │
-│  │  /auth/:provider  /auth/me  /auth/logout    │                │
-│  │  /auth/:provider/callback  /refresh-token   │                │
-│  └─────────────────────┬──────────────────────┘                 │
-│                        │                                        │
-│  ┌─────────────────────▼──────────────────────┐                 │
-│  │           OAuth Provider Services           │                │
-│  │  Google │ GitHub │ Facebook │ Apple │ MSFT  │                │
-│  └─────────────────────┬──────────────────────┘                 │
-│                        │                                        │
-│  ┌─────────────────────▼──────────────────────┐                 │
-│  │    JWT Service  │  User Model  │  Tokens   │                 │
-│  └─────────────────────┬──────────────────────┘                 │
-│                        │                                        │
-└────────────────────────┼────────────────────────────────────────┘
-                         │
-               ┌─────────▼─────────┐
-               │    PostgreSQL      │
-               │  users             │
-               │  oauth_accounts    │
-               │  refresh_tokens    │
-               │  oauth_states      │
-               └───────────────────┘
-```
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| Backend | Node.js, Express, TypeScript |
-| Frontend | Next.js 14, React 18, Tailwind CSS |
-| Database | PostgreSQL 16 |
-| Auth | JWT (access + refresh), OAuth 2.0 |
-| Security | Helmet, CORS, rate limiting, CSRF state, secure cookies |
-| DevOps | Docker, Docker Compose |
-
-## Supported OAuth Providers
-
-- **Google** — OpenID Connect
-- **GitHub** — OAuth 2.0
-- **Facebook** — OAuth 2.0
-- **Apple** — Sign in with Apple (form_post)
-- **Microsoft** — Microsoft Identity Platform v2.0
-
-## Project Structure
-
-```
-auth/
-├── server/                    # Backend
-│   ├── src/
-│   │   ├── app.ts             # Express app entry
-│   │   ├── config/            # Environment config
-│   │   ├── auth/              # OAuth provider implementations
-│   │   │   ├── google.ts
-│   │   │   ├── github.ts
-│   │   │   ├── facebook.ts
-│   │   │   ├── apple.ts
-│   │   │   └── microsoft.ts
-│   │   ├── controllers/       # Request handlers
-│   │   ├── routes/            # Route definitions
-│   │   ├── services/          # JWT service
-│   │   ├── models/            # DB models & types
-│   │   ├── middleware/        # Auth, error handling
-│   │   ├── db/                # Database pool & migrations
-│   │   └── utils/             # Helpers
-│   ├── Dockerfile
-│   └── package.json
-├── client/                    # Frontend
-│   ├── src/
-│   │   ├── app/               # Next.js App Router pages
-│   │   │   ├── login/
-│   │   │   ├── dashboard/
-│   │   │   ├── profile/
-│   │   │   └── auth/callback/
-│   │   ├── components/        # React components
-│   │   ├── hooks/             # Auth context
-│   │   └── lib/               # API client
-│   ├── Dockerfile
-│   └── package.json
-├── docker-compose.yml         # Production deploy
-├── docker-compose.dev.yml     # Dev (DB only)
-├── API.md                     # API documentation
-└── README.md
-```
-
-## Database Schema
-
-```
-┌──────────────┐     ┌──────────────────┐     ┌──────────────────┐
-│    users     │     │  oauth_accounts  │     │ refresh_tokens   │
-├──────────────┤     ├──────────────────┤     ├──────────────────┤
-│ id (PK)      │◄────│ user_id (FK)     │     │ id (PK)          │
-│ email        │     │ id (PK)          │     │ user_id (FK)     │
-│ name         │     │ provider         │     │ token_hash       │
-│ avatar       │     │ provider_user_id │     │ family_id        │
-│ created_at   │     │ access_token     │     │ expires_at       │
-│ updated_at   │     │ refresh_token    │     │ revoked          │
-└──────────────┘     │ token_expires_at │     │ replaced_by (FK) │
-                     │ profile_data     │     │ created_at       │
-                     │ created_at       │     └──────────────────┘
-                     │ updated_at       │
-                     └──────────────────┘
-
-┌──────────────────┐
-│  oauth_states    │
-├──────────────────┤
-│ id (PK)          │
-│ state (UNIQUE)   │
-│ provider         │
-│ redirect_url     │
-│ expires_at       │
-│ created_at       │
-└──────────────────┘
-```
-
-## Quick Start
-
-### Beginner Run Guide (Windows First)
-
-If you are new, follow this exact order.
-
-1. Open a terminal in the project root (`auth/`).
-2. Create env files.
-3. Start PostgreSQL with Docker.
-4. Run DB migrations.
-5. Start backend and frontend in two terminals.
-
-**Windows (PowerShell) - Recommended**
-```powershell
-Copy-Item .env.example .env
-Copy-Item server/.env.example server/.env
-Copy-Item client/.env.local.example client/.env.local
-
-docker compose -f docker-compose.dev.yml up -d
-
+docker run -d --name oauth-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=oauth_test -p 54329:5432 postgres:16-alpine
 cd server
-npm install
-npm run migrate
-npm run dev
+npm test                 # uses TEST_DATABASE_URL, default postgres://postgres:postgres@localhost:54329/oauth_test
+npx tsc --noEmit && npm run lint
 ```
 
-Open a second PowerShell window:
-```powershell
-cd client
-npm install
-npm run dev
-```
+What the tests cover: the PKCE RFC 7636 vector, the start redirect (S256 parameters, cookie flags),
+a mismatched or missing state being rejected, a successful Google and GitHub callback with mocked
+token and user endpoints (including that the `code_verifier` is sent), unverified emails being
+rejected, account linking across providers, refresh rotation, reuse of an old refresh token revoking
+the whole family, logout revocation, CSRF token and Origin checks, protected routes rejecting a
+missing, expired or forged token, the rate limiter returning 429, CORS and helmet headers, env
+validation, and log redaction.
 
-If port `3000` is already in use:
-```powershell
-cd client
-npm run dev -- -p 3001
-```
+## API reference
 
-Then open `http://localhost:3001`.
+Base URL: `SERVER_URL` (default `http://localhost:4000`). All responses are JSON unless noted.
 
-**Windows (Command Prompt)**
-```cmd
-copy .env.example .env
-copy server\.env.example server\.env
-copy client\.env.local.example client\.env.local
+| Method & path | Auth | Description |
+|---|---|---|
+| `GET /health` | – | `{"status":"ok"}` after a `SELECT 1` |
+| `GET /auth/providers` | – | `{"providers":[{"name":"google","authUrl":…},{"name":"github",…}]}` |
+| `GET /auth/:provider` | – | 302 to Google/GitHub. Sets the state and verifier cookies. Unknown provider → 404. |
+| `GET /auth/:provider/callback` | – | Provider redirect target. On success it sets the session cookies and sends a 302 to `CLIENT_URL/auth/callback?success=1`; on failure, a 302 to `…?error=<invalid_state\|email_not_verified\|access_denied\|oauth_failed>`. |
+| `GET /auth/csrf` | – | `{"csrfToken": "…"}` and sets the `csrf_token` cookie |
+| `POST /auth/refresh` | refresh cookie + CSRF | Rotates the tokens and sets new cookies. `401 refresh_unknown\|refresh_expired\|refresh_reused`. |
+| `POST /auth/logout` | CSRF | Revokes the refresh family and clears the cookies. Returns `204`. |
+| `GET /auth/me` | access token | `{"user":{"id","email","name","avatar_url","created_at"}}` |
+| `GET /user/profile` | access token | `{"user":…, "connectedProviders":[{"provider","email","connectedAt"}]}` |
 
-docker compose -f docker-compose.dev.yml up -d
+Errors: `401 unauthenticated`, `401 invalid_or_expired_token`, `403 csrf_token_invalid`,
+`403 origin_not_allowed`, `429 rate_limited`, `404 not_found`, `500 internal_error`.
 
-cd server
-npm install
-npm run migrate
-npm run dev
-```
+## Roadmap (not yet built)
 
-Open a second Command Prompt window:
-```cmd
-cd client
-npm install
-npm run dev
-```
-
-**macOS / Linux**
-```bash
-cp .env.example .env
-cp server/.env.example server/.env
-cp client/.env.local.example client/.env.local
-
-docker compose -f docker-compose.dev.yml up -d
-
-cd server
-npm install
-npm run migrate
-npm run dev
-```
-
-Open a second terminal:
-```bash
-cd client
-npm install
-npm run dev
-```
-
-App URLs:
-- Frontend: `http://localhost:3000`
-- Backend API: `http://localhost:4000`
-
-If port `3000` is already in use:
-```bash
-cd client
-npm run dev -- -p 3001
-```
-
-Then open `http://localhost:3001`.
-
-Common fixes:
-- `Cannot connect to the Docker daemon`: Start Docker Desktop first, then rerun compose.
-- OAuth buttons redirect but login fails: fill valid provider credentials in `server/.env`.
-- DB migration fails: confirm Postgres is running with `docker compose -f docker-compose.dev.yml ps`.
-- Want to stop everything: close dev servers with `Ctrl+C`, then run `docker compose -f docker-compose.dev.yml down`.
-
-### Prerequisites
-- Node.js 20+
-- PostgreSQL 16+ (or Docker)
-- OAuth credentials for at least one provider
-- **Windows**: [Docker Desktop for Windows](https://docs.docker.com/desktop/install/windows-install/) (uses WSL2 backend)
-
-### 1. Clone & Install
-
-```bash
-# Install backend dependencies
-cd server
-npm install
-
-# Install frontend dependencies
-cd ../client
-npm install
-```
-
-### 2. Start Database
-
-```bash
-# Using Docker (works on macOS, Linux, and Windows with Docker Desktop)
-docker compose -f docker-compose.dev.yml up -d
-
-# Or use your existing PostgreSQL instance
-```
-
-### 3. Configure Environment
-
-**macOS / Linux:**
-```bash
-cp server/.env.example server/.env
-cp client/.env.local.example client/.env.local
-```
-
-**Windows (Command Prompt):**
-```cmd
-copy server\.env.example server\.env
-copy client\.env.local.example client\.env.local
-```
-
-**Windows (PowerShell):**
-```powershell
-Copy-Item server/.env.example server/.env
-Copy-Item client/.env.local.example client/.env.local
-```
-
-Then edit `server/.env` with your database URL and OAuth credentials.
-
-### 4. Run Migrations
-
-```bash
-cd server
-npm run migrate
-```
-
-### 5. Start Development Servers
-
-```bash
-# Terminal 1 - Backend
-cd server
-npm run dev
-
-# Terminal 2 - Frontend
-cd client
-npm run dev
-```
-
-Open http://localhost:3000
-
-## OAuth Provider Setup
-
-### Google
-1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-2. Create OAuth 2.0 Client ID (Web application)
-3. Add `http://localhost:4000/auth/google/callback` as authorized redirect URI
-4. Copy Client ID and Client Secret to `.env`
-
-### GitHub
-1. Go to [GitHub Developer Settings](https://github.com/settings/developers)
-2. Create new OAuth App
-3. Set callback URL: `http://localhost:4000/auth/github/callback`
-4. Copy Client ID and Client Secret to `.env`
-
-### Facebook
-1. Go to [Facebook Developers](https://developers.facebook.com/apps)
-2. Create new app → Consumer type
-3. Set up Facebook Login, add redirect URI: `http://localhost:4000/auth/facebook/callback`
-4. Copy App ID and App Secret to `.env`
-
-### Apple
-1. Go to [Apple Developer Portal](https://developer.apple.com/account)
-2. Create Service ID and configure Sign in with Apple
-3. Add return URL: `http://localhost:4000/auth/apple/callback`
-4. Generate a private key and copy credentials to `.env`
-
-### Microsoft
-1. Go to [Azure Portal](https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps)
-2. Register new application
-3. Add redirect URI: `http://localhost:4000/auth/microsoft/callback`
-4. Create client secret and copy credentials to `.env`
-
-## Docker Production Deployment
-
-**macOS / Linux:**
-```bash
-cp .env.example .env
-```
-
-**Windows (Command Prompt):**
-```cmd
-copy .env.example .env
-```
-
-Edit `.env` with production secrets and OAuth credentials, then:
-
-```bash
-# Build and start all services (works on all OSes with Docker Desktop)
-docker compose up -d --build
-
-# Run migrations
-docker compose exec server node dist/db/migrate.js
-```
-
-The application will be available at:
-- Frontend: http://localhost:3000
-- Backend API: http://localhost:4000
-
-## Security Features
-
-| Feature | Implementation |
-|---------|---------------|
-| CSRF Protection | Random `state` param stored in DB, validated on callback |
-| Token Rotation | Single-use refresh tokens; reuse revokes entire family |
-| Secure Cookies | HttpOnly, Secure, SameSite=Lax, path-restricted |
-| Rate Limiting | 100 req/15min global, 30 req/15min for auth |
-| Security Headers | Helmet (CSP, HSTS, X-Frame-Options, etc.) |
-| Short Expiry | Access tokens: 15 minutes, Refresh tokens: 7 days |
-| Redirect Validation | Only allowed origins accepted for redirects |
-| Account Linking | Same-email accounts are linked across providers |
-
-## API Reference
-
-See [API.md](API.md) for complete API documentation.
-
-### Key Endpoints
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/auth/:provider` | Initiate OAuth flow |
-| GET | `/auth/:provider/callback` | OAuth callback |
-| GET | `/auth/me` | Get current user |
-| POST | `/auth/logout` | Log out |
-| POST | `/auth/refresh-token` | Refresh access token |
-| GET | `/auth/providers` | List providers |
-| GET | `/user/profile` | User profile + providers |
-| GET | `/health` | Health check |
-
-## License
-
-MIT
->>>>>>> 6c3e1ec99cbab49f10d6c43302f53a9827c48357
+- More providers (Apple, Microsoft, …). Each would need a provider module, a schema `CHECK` update and tests.
+- Revoking access tokens before they expire (token version or deny-list)
+- Load testing: no throughput or latency numbers have been measured
+- Scheduled cleanup of expired refresh tokens
+- Frontend tests (e.g. Playwright)
