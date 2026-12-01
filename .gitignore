@@ -1,16 +1,13 @@
-node_modules
-<<<<<<< HEAD
+node_modules/
+dist/
+.next/
+out/
+coverage/
+*.log
+*.tsbuildinfo
 .env
 .env.*
-dist
-.next
-out
+!.env.example
+!client/.env.local.example
 .DS_Store
-=======
-dist
-.next
-.env
-.env.local
-*.log
-pgdata
->>>>>>> 6c3e1ec99cbab49f10d6c43302f53a9827c48357
+pgdata/
